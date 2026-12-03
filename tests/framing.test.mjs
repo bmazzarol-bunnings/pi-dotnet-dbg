@@ -124,3 +124,25 @@ test("framing: onEvent unsubscribe works", async () => {
   await new Promise((r) => setTimeout(r, 50));
   assert.equal(count, 1);
 });
+
+test("framing: corrupt frame rejects pending without throwing", async () => {
+  const adapterToClient = new PassThrough();
+  const clientToAdapter = new PassThrough();
+  clientToAdapter.on("data", () => {
+    adapterToClient.write("Content-Length: 10\r\n\r\n{not json!");
+  });
+  const client = new DapClient({ stdin: clientToAdapter, stdout: adapterToClient });
+  await assert.rejects(client.request("launch", {}, 2000), /bad JSON|adapter/);
+  // subsequent requests fail fast on the fatal state
+  await assert.rejects(client.request("continue", {}, 2000), /bad JSON|adapter|timeout/);
+});
+
+test("framing: adapter stdout error rejects pending requests", async () => {
+  const adapterToClient = new PassThrough();
+  const clientToAdapter = new PassThrough();
+  const client = new DapClient({ stdin: clientToAdapter, stdout: adapterToClient });
+  const p = client.request("launch", {}, 5000);
+  p.catch(() => {});
+  adapterToClient.destroy(new Error("pipe broke"));
+  await assert.rejects(p, /adapter died|pipe broke/);
+});

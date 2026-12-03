@@ -11,12 +11,25 @@ export class DapClient {
     this.pending = new Map();
     this.handlers = [];
     this.buffer = Buffer.alloc(0);
+    this.fatal = null; // set once the stream becomes unusable
     if (io.stdout) io.stdout.on("data", (d) => this.onData(d));
-    io.stdin.on("error", () => {}); // swallow EPIPE when adapter dies
-    io.stdout?.on("error", () => {});
+    io.stdin.on("error", () => this.#fatal(new Error("adapter stdin closed")));
+    io.stdout?.on("error", (e) => this.#fatal(e));
+  }
+
+  // Stream-level failure: reject every waiter and stop processing.
+  #fatal(error) {
+    if (this.fatal) return;
+    this.fatal = error;
+    for (const [seq, p] of [...this.pending]) {
+      this.pending.delete(seq);
+      p.reject(new Error(`adapter died: ${error.message}`));
+    }
+    this.handlers = [];
   }
 
   onData(data) {
+    if (this.fatal) return;
     this.buffer = Buffer.concat([this.buffer, data]);
     for (;;) {
       const headerEnd = this.buffer.indexOf("\r\n\r\n");
@@ -32,7 +45,8 @@ export class DapClient {
       try {
         body = JSON.parse(this.buffer.subarray(headerEnd + 4, headerEnd + 4 + len).toString());
       } catch (e) {
-        throw new Error(`DAP: bad JSON: ${e.message}`);
+        this.#fatal(new Error(`DAP: bad JSON: ${e.message}`));
+        return;
       }
       this.buffer = this.buffer.subarray(headerEnd + 4 + len);
       this.dispatch(body);
@@ -53,6 +67,7 @@ export class DapClient {
 
   /** Send a DAP request and await its response. */
   request(command, args = {}, timeoutMs = 15000) {
+    if (this.fatal) return Promise.reject(this.fatal);
     const seq = this.seq++;
     // Register pending BEFORE writing: fast in-process adapters can answer
     // synchronously, so the response handler must already find the waiter.
@@ -61,6 +76,7 @@ export class DapClient {
         this.pending.delete(seq);
         reject(new Error(`timeout: ${command}`));
       }, timeoutMs);
+      t.unref?.(); // a slow adapter must not keep the host process alive
       this.pending.set(seq, {
         resolve: (m) => { clearTimeout(t); resolve(m); },
         reject: (e) => { clearTimeout(t); reject(e); },
@@ -78,8 +94,10 @@ export class DapClient {
 
   /** Await the next DAP event with the given name. */
   waitEvent(event, pred = () => true, timeoutMs = 20000) {
+    if (this.fatal) return Promise.reject(this.fatal);
     return new Promise((resolve, reject) => {
       const t = setTimeout(() => { unsub(); reject(new Error(`timeout waiting for ${event}`)); }, timeoutMs);
+      t.unref?.();
       const h = (msg) => {
         if (msg.event === event && pred(msg.body)) {
           clearTimeout(t);
