@@ -33,14 +33,15 @@ jobs:
         run: npm run build:sample
       - name: Smoke test (real debugger)
         env:
-          NETCOREDBG: ${{ github.workspace }}/vendor/netcoredbg
+          NETCOREDBG: ${{ github.workspace }}/vendor/netcoredbg/netcoredbg
         run: npm run test:smoke
 
   e2e:
     # Full agent loop: a coding agent finds and fixes the planted bug using the dbg_* tools.
-    # Expensive + flaky-prone; run on demand and on main merges.
+    # Expensive + needs a model API key; run manually (workflow_dispatch) with the
+    # ANTHROPIC_API_KEY (or equivalent) repo secret set.
     runs-on: ubuntu-latest
-    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
+    if: github.event_name == 'workflow_dispatch'
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -49,13 +50,15 @@ jobs:
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: "8.0.x"
+      - name: Install pi
+        run: npm install -g @earendil-works/pi-coding-agent
       - name: Install netcoredbg
         run: node scripts/install-netcoredbg.mjs
       - name: Build sample
         run: npm run build:sample
       - name: Run agent debug session
         env:
-          NETCOREDBG: ${{ github.workspace }}/vendor/netcoredbg
+          NETCOREDBG: ${{ github.workspace }}/vendor/netcoredbg/netcoredbg
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
         run: |
           cd examples/buggy
