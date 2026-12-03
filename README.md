@@ -110,7 +110,7 @@ npm run test           # both
 CI (`.github/workflows/ci.yml`):
 - **unit** — every push/PR
 - **smoke** — installs dotnet 8 + netcoredbg, builds the sample, runs the scripted breakpoint→eval→continue scenario
-- **e2e** — full agent loop: `pi -p` with the extension, agent must find and fix the planted bug (verified by grep). Runs on main + manual dispatch.
+- **e2e** — full agent loop: `pi -p` with the extension, agent must find and fix the planted bug (verified by grep). Manual dispatch only (needs an `ANTHROPIC_API_KEY` repo secret).
 
 ## Sample
 
