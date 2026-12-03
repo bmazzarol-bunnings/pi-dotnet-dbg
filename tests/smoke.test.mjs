@@ -3,7 +3,7 @@
 // Build the sample with: node tests/build-sample.mjs
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync } from "node:fs";
+import { existsSync, statSync } from "node:fs";
 import { execSync } from "node:child_process";
 import { DbgSession } from "../src/session.mjs";
 
@@ -15,8 +15,17 @@ const SRC_DIR = new URL("../examples/buggy/", import.meta.url).pathname;
 
 const has = (p) => { try { return existsSync(p); } catch { return false; } };
 const hasDotnet = (() => { try { execSync(`${DOTNET} --version`, { stdio: "ignore" }); return true; } catch { return false; } })();
+// A stale sample (binary older than its source) produces mis-mapped symbols.
+const stale = has(APP) && has(SRC) && statSync(APP).mtimeMs < statSync(SRC).mtimeMs;
+const skipReason = !has(NETCOREDBG) || !hasDotnet
+  ? "needs netcoredbg + dotnet"
+  : !has(APP)
+    ? "sample not built — run: npm run build:sample"
+    : stale
+      ? "sample is stale — run: npm run build:sample"
+      : false;
 
-test("smoke: breakpoint -> inspect -> eval -> continue (netcoredbg)", { skip: !has(NETCOREDBG) || !hasDotnet || !has(APP) ? "needs netcoredbg + dotnet + built sample" : false, timeout: 120000 }, async () => {
+test("smoke: breakpoint -> inspect -> eval -> continue (netcoredbg)", { skip: skipReason, timeout: 120000 }, async () => {
   const s = new DbgSession({ netcoredbg: NETCOREDBG, cwd: SRC_DIR });
   await s.start();
   await s.launch({ program: APP });

@@ -1,24 +1,30 @@
 // Download the latest netcoredbg release for this platform into ./vendor/.
 // Usage: node scripts/install-netcoredbg.mjs [target-dir]
+// Requires: curl, tar (or unzip), find, cp, chmod — all present on Linux/macOS.
 import { spawnSync } from "node:child_process";
-import { mkdirSync, existsSync, renameSync, rmSync } from "node:fs";
+import { mkdirSync, rmSync } from "node:fs";
 
 const targetDir = process.argv[2] || new URL("../vendor", import.meta.url).pathname;
-const platform = {
+const PLATFORMS = {
   "linux-x64": "linux-amd64.tar.gz",
   "linux-arm64": "linux-arm64.tar.gz",
   "darwin-arm64": "osx-arm64.zip",
-  "win32-x64": "win64.zip",
-}[`${process.platform}-${process.arch}`];
+};
+const key = `${process.platform}-${process.arch}`;
+const platform = PLATFORMS[key];
 
 if (!platform) {
-  console.error(`unsupported platform: ${process.platform}-${process.arch}`);
+  console.error(`unsupported platform: ${key}`);
+  console.error(`supported: ${Object.keys(PLATFORMS).join(", ")}`);
   process.exit(1);
 }
 
-const rel = spawnSync("git", ["ls-remote", "--tags", "--refs", "https://github.com/Samsung/netcoredbg.git"], { encoding: "utf8" });
-const tags = (rel.stdout || "").split("\n").map((l) => l.split("\t")[1]?.replace("refs/tags/", "")).filter(Boolean);
-const latest = tags.sort((a, b) => b.localeCompare(a, undefined, { numeric: true }))[0];
+// Resolve the latest release tag via the GitHub API (no git dependency).
+const rel = await fetch("https://api.github.com/repos/Samsung/netcoredbg/releases/latest", {
+  headers: { "user-agent": "pi-dotnet-dbg", accept: "application/vnd.github+json" },
+});
+if (!rel.ok) throw new Error(`could not resolve latest netcoredbg tag: HTTP ${rel.status}`);
+const { tag_name: latest } = await rel.json();
 if (!latest) throw new Error("could not resolve latest netcoredbg tag");
 
 const url = `https://github.com/Samsung/netcoredbg/releases/download/${latest}/netcoredbg-${platform}`;
