@@ -1,0 +1,26 @@
+{
+  "name": "pi-dotnet-dbg",
+  "version": "0.1.0",
+  "description": "Headless .NET debugging for coding agents: netcoredbg over DAP as pi extension tools, CLI, and a plain JS library",
+  "type": "module",
+  "license": "MIT",
+  "pi": {
+    "extensions": ["./extension/index.ts"]
+  },
+  "exports": {
+    ".": "./src/session.mjs",
+    "./dap": "./src/dap-client.mjs"
+  },
+  "scripts": {
+    "install:netcoredbg": "node scripts/install-netcoredbg.mjs",
+    "build:sample": "node tests/build-sample.mjs",
+    "test": "node --test --test-force-exit",
+    "test:framing": "node --test --test-force-exit tests/framing.test.mjs",
+    "test:smoke": "node --test --test-force-exit tests/smoke.test.mjs",
+    "dbg": "node cli/dbg.mjs"
+  },
+  "keywords": ["dotnet", "debugger", "netcoredbg", "dap", "pi", "agent", "mcp"],
+  "engines": {
+    "node": ">=18"
+  }
+}

@@ -1,0 +1,6 @@
+node_modules/
+vendor/
+examples/buggy/bin/
+examples/buggy/obj/
+examples/buggy/publish/
+*.log

@@ -1,0 +1,64 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  unit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Unit tests (DAP framing)
+        run: npm run test:framing
+
+  smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "8.0.x"
+      - name: Install netcoredbg
+        run: node scripts/install-netcoredbg.mjs
+      - name: Build sample
+        run: npm run build:sample
+      - name: Smoke test (real debugger)
+        env:
+          NETCOREDBG: ${{ github.workspace }}/vendor/netcoredbg
+        run: npm run test:smoke
+
+  e2e:
+    # Full agent loop: a coding agent finds and fixes the planted bug using the dbg_* tools.
+    # Expensive + flaky-prone; run on demand and on main merges.
+    runs-on: ubuntu-latest
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "8.0.x"
+      - name: Install netcoredbg
+        run: node scripts/install-netcoredbg.mjs
+      - name: Build sample
+        run: npm run build:sample
+      - name: Run agent debug session
+        env:
+          NETCOREDBG: ${{ github.workspace }}/vendor/netcoredbg
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+        run: |
+          cd examples/buggy
+          timeout 560 pi -e ../../extension/index.ts -p "App publish/Buggy prints wrong totals. Debug with dbg_* tools: dbg_launch (./publish/Buggy), dbg_break on the CalculateLine return line in Program.cs, dbg_run, dbg_vars + dbg_eval. Find the bug, fix it with edit, rebuild (dotnet publish -c Release -r linux-x64 --self-contained true -o publish), re-debug to verify, dbg_stop." --no-session
+          # Verify the agent actually fixed it: the multiply must be present
+          grep -q "o.Qty \* o.UnitPrice" Program.cs
