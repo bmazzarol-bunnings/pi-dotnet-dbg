@@ -12,6 +12,7 @@
 
 import { createInterface } from "node:readline";
 import { DbgSession } from "../src/session.mjs";
+import { formatStack, formatScopes } from "../src/format.mjs";
 import { resolve } from "node:path";
 
 const [mode, target, ...rest] = process.argv.slice(2);
@@ -29,11 +30,19 @@ if (mode === "launch") {
 }
 console.log(`debugger ready (pid ${s.proc?.pid})`);
 
-const fmtStack = (frames) => frames.map((f) => `#${f.index} ${f.name}  ${f.file}:${f.line}  [frame=${f.frameId}]`).join("\n");
 const print = (x) => console.log(x);
 
 const rl = createInterface({ input: process.stdin, output: process.stdout });
 const ask = () => rl.question("dbg> ");
+
+// Ctrl+C: release the debuggee instead of orphaning it.
+let shuttingDown = false;
+process.on("SIGINT", () => {
+  if (shuttingDown) process.exit(1);
+  shuttingDown = true;
+  console.log("\ninterrupted — stopping debugger");
+  s.stop().finally(() => process.exit(130));
+});
 
 for (;;) {
   const line = (await ask()).trim();
@@ -56,7 +65,7 @@ for (;;) {
       case "continue":
       case "c": {
         const r = await s.run(15000);
-        print(r.outcome === "stopped" ? `stopped (${r.stop.reason})\n${fmtStack(await s.stack())}` : r.outcome);
+        print(r.outcome === "stopped" ? `stopped (${r.stop.reason})\n${formatStack(await s.stack())}` : r.outcome);
         break;
       }
       case "step":
@@ -65,16 +74,16 @@ for (;;) {
       case "so": {
         const kind = cmd === "si" ? "in" : cmd === "so" ? "out" : "over";
         const r = await s.step(kind);
-        print(r.outcome === "stopped" ? fmtStack(await s.stack()) : r.outcome);
+        print(r.outcome === "stopped" ? formatStack(await s.stack()) : r.outcome);
         break;
       }
       case "stack":
-        print(fmtStack(await s.stack()));
+        print(formatStack(await s.stack()));
         break;
       case "vars": {
         const frames = await s.stack();
         const fid = args[0] ? parseInt(args[0], 10) : frames[0].frameId;
-        print((await s.vars(fid)).map((sc) => `-- ${sc.scope} --\n${sc.variables.join("\n")}`).join("\n"));
+        print(formatScopes(await s.vars(fid)));
         break;
       }
       case "eval": {

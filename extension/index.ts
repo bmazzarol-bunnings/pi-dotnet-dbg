@@ -13,6 +13,7 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type, type Static } from "typebox";
 import { DbgSession } from "../src/session.mjs";
+import { formatStack, formatScopes } from "../src/format.mjs";
 
 const sessions = new Map<string, DbgSession>();
 const SessionParam = Type.Optional(
@@ -25,9 +26,6 @@ const need = (name?: string): DbgSession => {
   return s;
 };
 const text = (s: string) => ({ content: [{ type: "text" as const, text: s }], details: {} });
-
-const fmtStack = (frames: Awaited<ReturnType<DbgSession["stack"]>>) =>
-  frames.map((f) => `#${f.index} ${f.name}  ${f.file}:${f.line}  [frame=${f.frameId}]`).join("\n");
 
 export default function (pi: ExtensionAPI) {
   pi.on("session_shutdown", async () => {
@@ -46,15 +44,19 @@ export default function (pi: ExtensionAPI) {
       session: SessionParam,
     }),
     async execute(_id, p: Static<{ program: string; args?: string[]; cwd?: string; session?: string }>) {
+      const name = p.session || "main";
+      if (sessions.has(name)) return text(`session '${name}' exists — dbg_stop it first`);
+      const s = new DbgSession({ cwd: p.cwd });
+      sessions.set(name, s);
       try {
-        const name = p.session || "main";
-        if (sessions.has(name)) throw new Error(`session '${name}' exists — dbg_stop it first`);
-        const s = new DbgSession({ cwd: p.cwd });
-        sessions.set(name, s);
         await s.start();
         await s.launch({ program: p.program, args: p.args, cwd: p.cwd });
         return text(`Session '${name}' launched (pid ${s.proc?.pid}), not yet running.\nNext: dbg_break, then dbg_run.`);
-      } catch (e: any) { return text(`launch failed: ${e.message}`); }
+      } catch (e: any) {
+        await s.stop();
+        sessions.delete(name);
+        return text(`launch failed: ${e.message}`);
+      }
     },
   });
 
@@ -67,18 +69,22 @@ export default function (pi: ExtensionAPI) {
       session: SessionParam,
     }),
     async execute(_id, p: { pid: number; session?: string }) {
+      const name = p.session || "main";
+      if (sessions.has(name)) return text(`session '${name}' exists — dbg_stop it first`);
+      const s = new DbgSession();
+      sessions.set(name, s);
       try {
-        const name = p.session || "main";
-        if (sessions.has(name)) throw new Error(`session '${name}' exists — dbg_stop it first`);
-        const s = new DbgSession();
-        sessions.set(name, s);
         await s.start();
         await s.attach(p.pid);
         if (s.lastThreadId) {
-          return text(`Session '${name}' attached to ${p.pid}, paused.\n${fmtStack(await s.stack())}`);
+          return text(`Session '${name}' attached to ${p.pid}, paused.\n${formatStack(await s.stack())}`);
         }
         return text(`Session '${name}' attached to ${p.pid}. Set breakpoints (dbg_break) and dbg_run.`);
-      } catch (e: any) { return text(`attach failed: ${e.message}`); }
+      } catch (e: any) {
+        await s.stop();
+        sessions.delete(name);
+        return text(`attach failed: ${e.message}`);
+      }
     },
   });
 
@@ -110,7 +116,7 @@ export default function (pi: ExtensionAPI) {
         const r = await need(p.session).run(20000);
         if (r.outcome === "stopped") {
           const s = need(p.session);
-          return text(`Stopped (${r.stop?.reason}).\n${fmtStack(await s.stack())}`);
+          return text(`Stopped (${r.stop?.reason}).\n${formatStack(await s.stack())}`);
         }
         const s = need(p.session);
         return text(`${r.outcome}.\nOutput so far:\n${s.output.slice(-2000) || "(none)"}`);
@@ -131,7 +137,7 @@ export default function (pi: ExtensionAPI) {
         const r = await need(p.session).step(p.kind);
         if (r.outcome === "stopped") {
           const s = need(p.session);
-          return text(`Stopped.\n${fmtStack(await s.stack())}`);
+          return text(`Stopped.\n${formatStack(await s.stack())}`);
         }
         return text(r.outcome);
       } catch (e: any) { return text(`step failed: ${e.message}`); }
@@ -144,7 +150,7 @@ export default function (pi: ExtensionAPI) {
     description: "Call stack of the stopped thread, with frame IDs for dbg_vars/dbg_eval.",
     parameters: Type.Object({ session: SessionParam }),
     async execute(_id, p: { session?: string }) {
-      try { return text(fmtStack(await need(p.session).stack())); } catch (e: any) { return text(e.message); }
+      try { return text(formatStack(await need(p.session).stack())); } catch (e: any) { return text(e.message); }
     },
   });
 
@@ -162,7 +168,7 @@ export default function (pi: ExtensionAPI) {
         const frames = await s.stack();
         const fid = p.frame ?? frames[0].frameId;
         const scopes = await s.vars(fid);
-        return text(scopes.map((sc) => `-- ${sc.scope} --\n${sc.variables.join("\n") || "(none)"}`).join("\n"));
+        return text(formatScopes(scopes));
       } catch (e: any) { return text(e.message); }
     },
   });
