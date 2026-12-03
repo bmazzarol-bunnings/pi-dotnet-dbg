@@ -9,7 +9,7 @@ var orders = new[]
 
 var total = CalculateTotal(orders);
 Console.WriteLine($"Total: {total:C}");
-Console.WriteLine("Expected: $430.00");
+Console.WriteLine("Expected: $230.00");
 
 foreach (var o in orders)
 {
