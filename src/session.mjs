@@ -8,6 +8,18 @@ import { existsSync } from "node:fs";
 import { DapClient } from "./dap-client.mjs";
 
 const DEFAULT_NETCOREDBG = `${process.env.HOME}/bin/netcoredbg/netcoredbg`;
+// Cap captured program output so long-running apps can't grow the session
+// without bound; keep the most recent characters.
+const MAX_OUTPUT = 1024 * 1024;
+
+/** Append a chunk to captured output, trimming to the most recent `max` chars. */
+export function appendCapped(existing, chunk, max = MAX_OUTPUT) {
+  let out = existing + chunk;
+  if (out.length > max) {
+    out = `…[truncated]\n` + out.slice(-(max - 4096));
+  }
+  return out;
+}
 
 export class DbgSession {
   /**
@@ -29,6 +41,10 @@ export class DbgSession {
     this.exited = null;
   }
 
+  #appendOutput(chunk) {
+    this.output = appendCapped(this.output, chunk);
+  }
+
   static binaryExists(path) {
     try { return existsSync(path); } catch { return false; }
   }
@@ -40,8 +56,8 @@ export class DbgSession {
     }
     this.proc = spawn(this.netcoredbg, ["--interpreter=vscode"], { cwd: this.cwd, env: this.env });
     this.dap = new DapClient(this.proc);
-    this.proc.stderr?.on("data", (d) => { this.output += d.toString(); });
-    this.dap.onEvent((m) => { if (m.event === "output" && m.body?.output) this.output += m.body.output; });
+    this.proc.stderr?.on("data", (d) => this.#appendOutput(d.toString()));
+    this.dap.onEvent((m) => { if (m.event === "output" && m.body?.output) this.#appendOutput(m.body.output); });
     this.proc.on("exit", (code) => { this.exited = code; });
 
     const initP = this.dap.waitEvent("initialized", () => true, 20000);
@@ -158,8 +174,14 @@ export class DbgSession {
   }
 
   async stop() {
-    try { this.dap?.request("disconnect", { terminateDebuggee: true }, 5000).catch(() => {}); } catch {}
-    try { this.proc?.kill("SIGKILL"); } catch {}
+    // Ask the adapter to end the debuggee first; SIGKILL is the fallback when
+    // it doesn't comply (killing netcoredbg alone would leave the app running).
+    try {
+      await this.dap?.request("disconnect", { terminateDebuggee: true }, 3000).catch(() => {});
+    } catch {}
+    try {
+      if (this.proc && this.exited === null) this.proc.kill("SIGKILL");
+    } catch {}
     this.proc = null;
     this.dap = null;
     this.lastStop = null;
@@ -176,8 +198,9 @@ export class DbgSession {
   // arrives. Must be armed before sending the command that may cause the stop.
   #armStop() {
     if (!this.dap) throw new Error("session not started");
-    return new Promise((resolve) => {
-      const unsub = this.dap.onEvent((m) => {
+    let unsub;
+    const promise = new Promise((resolve) => {
+      unsub = this.dap.onEvent((m) => {
         if (m.event === "stopped") {
           unsub();
           this.lastStop = m.body;
@@ -186,17 +209,33 @@ export class DbgSession {
         }
       });
     });
+    // Always detach: a stop that never arrives (timeout/terminate) must not
+    // leave a stale handler that re-fires on a later stop.
+    promise.finally(unsub);
+    return promise;
   }
 
   async #settleStop(stopP, timeoutMs) {
-    const endP = (async () => {
-      try {
-        await this.dap.waitEvent("terminated", () => true, timeoutMs + 5000);
-        this.lastStop = null;
-        return "terminated";
-      } catch { return null; }
-    })();
-    const timer = new Promise((resolve) => setTimeout(() => resolve("running"), timeoutMs));
-    return await Promise.race([stopP, endP, timer]);
+    let endUnsub;
+    const endP = new Promise((resolve) => {
+      endUnsub = this.dap.onEvent((m) => {
+        if (m.event === "terminated") {
+          endUnsub();
+          this.lastStop = null;
+          resolve("terminated");
+        }
+      });
+    });
+    let timer;
+    const timerP = new Promise((resolve) => {
+      timer = setTimeout(() => resolve("running"), timeoutMs);
+      timer.unref?.();
+    });
+    try {
+      return await Promise.race([stopP, endP, timerP]);
+    } finally {
+      clearTimeout(timer);
+      endUnsub();
+    }
   }
 }
